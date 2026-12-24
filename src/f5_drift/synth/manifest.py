@@ -14,19 +14,12 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass
 from pathlib import Path
 
+from f5_drift.types import RefClip, SynthRequest
+
 REQUIRED_FIELDS = ("id", "ref_audio", "gen_text")
-
-
-@dataclass(frozen=True)
-class BatchItem:
-    id: str
-    ref_audio: Path
-    ref_text: str
-    gen_text: str
-    speed: float = 1.0
+_KNOWN = {*REQUIRED_FIELDS, "ref_text", "speed", "speaker"}
 
 
 class ManifestError(ValueError):
@@ -52,18 +45,24 @@ def _rows(path: Path) -> list[dict]:
     raise ManifestError(f"unsupported manifest type {suffix!r}: use .jsonl, .csv or .tsv")
 
 
-def load_manifest(path: str | Path) -> list[BatchItem]:
+def check_id(item_id: str, where: str) -> str:
+    item_id = str(item_id).strip()
+    if not item_id or "/" in item_id or "\\" in item_id or item_id in (".", ".."):
+        raise ManifestError(f"{where}: id {item_id!r} must be a plain file name")
+    return item_id
+
+
+def load_manifest(path: str | Path) -> list[SynthRequest]:
+    """Load a manifest as SynthRequests. Columns other than the known ones go to ``meta``."""
     path = Path(path)
     base = path.parent
-    items: list[BatchItem] = []
+    items: list[SynthRequest] = []
     seen: set[str] = set()
     for n, row in enumerate(_rows(path), 1):
         missing = [k for k in REQUIRED_FIELDS if not str(row.get(k) or "").strip()]
         if missing:
             raise ManifestError(f"{path} row {n}: missing {', '.join(missing)}")
-        item_id = str(row["id"]).strip()
-        if "/" in item_id or "\\" in item_id or item_id in (".", ".."):
-            raise ManifestError(f"{path} row {n}: id {item_id!r} must be a plain file name")
+        item_id = check_id(row["id"], f"{path} row {n}")
         if item_id in seen:
             raise ManifestError(f"{path} row {n}: duplicate id {item_id!r}")
         seen.add(item_id)
@@ -76,13 +75,15 @@ def load_manifest(path: str | Path) -> list[BatchItem]:
         if speed <= 0:
             raise ManifestError(f"{path} row {n}: speed must be > 0")
 
+        ref = RefClip(
+            audio=ref_audio,
+            text=str(row.get("ref_text") or ""),
+            speaker=str(row.get("speaker") or ""),
+        )
+        meta = {k: v for k, v in row.items() if k not in _KNOWN}
         items.append(
-            BatchItem(
-                id=item_id,
-                ref_audio=ref_audio,
-                ref_text=str(row.get("ref_text") or ""),
-                gen_text=str(row["gen_text"]).strip(),
-                speed=speed,
+            SynthRequest(
+                id=item_id, ref=ref, text=str(row["gen_text"]).strip(), speed=speed, meta=meta
             )
         )
     return items

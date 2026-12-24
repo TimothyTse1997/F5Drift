@@ -83,12 +83,74 @@ Wall time is the fair comparison, because stretching adds audio seconds and infl
 - Vocos decoding runs per segment, which is cheap compared with sampling.
 - `flash_attn` (varlen attention, which would allow padded batches cheaply) is not installed. No wheel was checked for torch 2.16/cu132.
 
-## Next: synthetic dataset generation
+## 2026-12-24 — Modular engine and the VCTK × LJ Speech dataset
 
-Plan: build on `BatchGenerator` to produce training or evaluation datasets. Open questions to settle first:
+### Goal
 
-- target use (ASR training, TTS distillation, drift/robustness evaluation, …)
-- where the text corpus and the reference-speaker pool come from
-- output format (audio + metadata layout, e.g. HF `datasets`, LJSpeech-style, or JSONL)
-- quality filtering (Whisper similarity / WER threshold, speaker similarity, duration sanity)
-- diversity controls (speed, seed, NFE, cfg), and splitting so speakers don't leak across splits
+Generate speech from a set of reference clips with transcripts and a text file, and write a
+`data.json` with the generated audio path, its transcript, the reference audio path and the
+reference transcript. The first dataset uses VCTK speakers as references and LJ Speech
+sentences as text.
+Constraint: later, synthesis will run inside a training loop. So the code must be modular, and
+the API must leave room for memory optimization later.
+
+### Refactor: `batch/` was split into `engine/` and `synth/`
+
+- `f5_drift.engine.F5Engine` is the old `BatchGenerator` without file I/O. `generate(requests)`
+  reads any iterable, endless ones included, `window` requests at a time, and yields
+  `SynthResult`s as they finish. It accepts modules that are already loaded
+  (`F5Engine(model, vocoder, cfg)`) or loads a released checkpoint (`from_pretrained`).
+- Problems found and fixed for use inside training:
+  - The old code yielded from inside `inference_mode`. A generator that yields inside a
+    grad-mode context leaves that mode on in the caller. Now `no_grad` and `eval()` cover
+    only each forward pass, and results are yielded outside them.
+  - `inference_mode` tensors can't be saved for backward, so the engine now uses `no_grad`.
+  - `CFM.sample(seed=…)` calls `torch.manual_seed`, which resets the training RNG. It now runs
+    inside `torch.random.fork_rng`.
+  - `model.train()` is restored after sampling, for when the engine shares a model that is
+    being trained.
+- `RefCache` is an LRU with a configurable device. Each window keeps strong references to its
+  prompts, so an eviction during a window is safe. `ref_cache_size=1` is covered by a test.
+- In-memory references `(waveform, sr)` are supported. They are made mono and cut to 12 s
+  without upstream's silence-aware clipping, so trim them beforehand.
+- `f5_drift.synth` has no torch import: manifests, sources, pairing, `WavDirSink` (atomic
+  writes, at most 64 pending writes held in memory) and `run_to_dir`.
+  `f5-drift batch` is now `run_to_dir(engine, load_manifest(...), out, audio_dir=".")`.
+- **Regression check:** `f5-drift batch examples/manifest.jsonl` before and after the refactor.
+  All 14 wavs are bit-identical (max |diff| = 0).
+
+### Data
+
+- `vt57299/vctk` on HF has only a README. `sanchit-gandhi/vctk` is a parquet copy of
+  VCTK 0.92 (`wav48_silence_trimmed`, 88,156 rows: mic1 + mic2, 11 GB).
+- `keithito/lj_speech` uses a loading script, which `datasets` 5.2 does not run. Its
+  `refs/convert/parquet` branch works. Only the `id`, `text` and `normalized_text` columns are
+  read.
+- `HF_HOME=/data2/cache/huggingface`, set in `~/.bashrc`. `/data2` is exFAT, which has no
+  symlinks, so the old cache was copied with its links resolved into files. Every file size was
+  checked before the copy in `/home` was removed.
+- `prep-vctk`: 109 speakers with transcripts, mic1. Pass 1 reads only metadata and takes the
+  12 longest transcripts per speaker as candidates. Pass 2 decodes only those candidates, trims
+  them (`top_db=35`, 0.1 s margin) and keeps the 3 longest between 3 and 8 s. That gives 325
+  clips (p293 and p306 have 2 each), 5.9–8.0 s long with a median of 7.4 s, 136 MB in total.
+  It takes 1.5 min.
+
+### First run (200 of 13,100 lines)
+
+- 200 utterances in 238 s, 1,258 s of audio, RTF 0.19, 0 failures. That is 1.2 s per
+  utterance, so the full run would take about 4.3 h.
+- Whisper large-v3-turbo on all 200: mean WER 0.048, median 0.00, mean string similarity 0.975.
+  14 items have WER > 0.2. The worst ones are Whisper writing numbers as digits ("fourteen
+  sixty-nine" became "1469"), not mistakes in the audio. A WER filter should normalize numbers
+  first.
+
+### Open
+
+- Full run, then a quality filter (number-normalized WER, speaker similarity to the
+  reference).
+- Splits: assign whole speakers to splits.
+- Memory tuning for training: ref cache on the CPU, bf16, smaller windows, batched vocoding.
+  Also, upstream `preprocess_ref_audio_text` keeps a global cache of temp files and an md5 of
+  every reference file it sees.
+- Per-request seeds: `CFM.sample` takes a single seed, so per-item seeds would need the noise
+  built outside it.

@@ -3,8 +3,8 @@ import json
 import numpy as np
 import pytest
 
-from f5_drift.batch.manifest import ManifestError, load_manifest
-from f5_drift.batch.planning import Segment, cross_fade_concat, estimate_total_frames, pack_batches
+from f5_drift.engine.planning import Segment, cross_fade_concat, estimate_total_frames, pack_batches
+from f5_drift.synth.manifest import ManifestError, load_manifest
 
 
 def seg(i, frames):
@@ -54,6 +54,15 @@ def test_cross_fade():
     assert len(cross_fade_concat([], 4)) == 0
 
 
+def test_cross_fade_torch_matches_numpy():
+    torch = pytest.importorskip("torch")
+    a, b = np.random.rand(50).astype(np.float32), np.random.rand(30).astype(np.float32)
+    ref = cross_fade_concat([a, b], 8)
+    out = cross_fade_concat([torch.from_numpy(a), torch.from_numpy(b)], 8)
+    assert torch.is_tensor(out)
+    np.testing.assert_allclose(out.numpy(), ref, atol=1e-6)
+
+
 def test_manifest_jsonl_and_csv(tmp_path):
     (tmp_path / "r.wav").touch()
     rows = [
@@ -64,8 +73,9 @@ def test_manifest_jsonl_and_csv(tmp_path):
     p.write_text("\n".join(json.dumps(r) for r in rows) + "\n\n")
     items = load_manifest(p)
     assert [i.id for i in items] == ["a", "b"]
-    assert items[0].ref_audio == tmp_path / "r.wav"
-    assert items[1].ref_text == "" and items[1].speed == 0.8
+    assert items[0].ref.audio == tmp_path / "r.wav"
+    assert items[0].text == "hello"
+    assert items[1].ref.text == "" and items[1].speed == 0.8
 
     c = tmp_path / "m.csv"
     c.write_text("id,ref_audio,ref_text,gen_text,speed\na,r.wav,hi,hello,\n")

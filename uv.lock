@@ -547,6 +547,13 @@ dependencies = [
     { name = "tqdm" },
 ]
 
+[package.optional-dependencies]
+data = [
+    { name = "huggingface-hub" },
+    { name = "librosa" },
+    { name = "pyarrow" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
@@ -556,11 +563,15 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "f5-tts", specifier = ">=1.2.0" },
+    { name = "huggingface-hub", marker = "extra == 'data'" },
+    { name = "librosa", marker = "extra == 'data'" },
+    { name = "pyarrow", marker = "extra == 'data'" },
     { name = "soundfile" },
     { name = "torch", specifier = ">=2.4" },
     { name = "torchaudio", specifier = ">=2.4" },
     { name = "tqdm" },
 ]
+provides-extras = ["data"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -61,17 +61,31 @@ def pack_batches(
     return batches
 
 
-def cross_fade_concat(waves: list[np.ndarray], fade_samples: int) -> np.ndarray:
-    """Concatenate waves with a linear cross-fade of ``fade_samples`` between neighbours."""
+def cross_fade_concat(waves: list, fade_samples: int):
+    """Concatenate 1-D waves with a linear cross-fade of ``fade_samples`` between neighbours.
+
+    Works on numpy arrays or torch tensors (the result has the type and device of the
+    input), so stitching can stay on the GPU.
+    """
     if not waves:
         return np.zeros(0, dtype=np.float32)
+    if type(waves[0]).__module__.startswith("torch"):
+        import torch
+
+        cat = torch.cat
+        ramp = lambda n: torch.linspace(0.0, 1.0, n, device=waves[0].device)
+        as_f32 = lambda x: x.float()
+    else:
+        cat = np.concatenate
+        ramp = lambda n: np.linspace(0.0, 1.0, n, dtype=np.float32)
+        as_f32 = lambda x: x.astype(np.float32, copy=False)
     out = waves[0]
     for nxt in waves[1:]:
         n = min(fade_samples, len(out), len(nxt))
         if n <= 0:
-            out = np.concatenate([out, nxt])
+            out = cat([out, nxt])
             continue
-        fade_in = np.linspace(0.0, 1.0, n, dtype=np.float32)
+        fade_in = ramp(n)
         mixed = out[-n:] * (1.0 - fade_in) + nxt[:n] * fade_in
-        out = np.concatenate([out[:-n], mixed, nxt[n:]])
-    return out.astype(np.float32, copy=False)
+        out = cat([out[:-n], mixed, nxt[n:]])
+    return as_f32(out)

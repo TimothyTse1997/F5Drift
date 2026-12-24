@@ -30,12 +30,12 @@ JSONL (preferred), CSV or TSV. One row per output clip:
 - `gen_text`: any length. Long text is chunked and the chunks are joined with a cross-fade.
 - `speed`: optional.
 
-Check a manifest without the GPU: `uv run python -c "from f5_drift.batch import load_manifest; print(len(load_manifest('m.jsonl')))"`.
+Check a manifest without the GPU: `uv run python -c "from f5_drift.synth import load_manifest; print(len(load_manifest('m.jsonl')))"`.
 
 ## Outputs
 
 - `<out_dir>/<id>.wav` (24 kHz mono)
-- `<out_dir>/results.jsonl`: one line per item, `{"id", "status": "ok"|"error", "path", "seconds", "segments", "seed"}` or `{"id", "status": "error", "error"}`. The file is appended to on every run, so for each id the last line is the current one.
+- `<out_dir>/results.jsonl`: one line per item, `{"id", "status": "ok", "path", "seconds", "segments"}` or `{"id", "status": "error", "error"}`. The file is appended to on every run, so for each id the last line is the current one.
 - Exit code 1 if any item failed. Rerunning the same command skips finished items (resume), and `--overwrite` regenerates them.
 
 ## Settings that matter
@@ -50,7 +50,21 @@ Check a manifest without the GPU: `uv run python -c "from f5_drift.batch import 
 | `--seed` | 0 | negative = random; a single seed for the whole run |
 | `--remove-silence` | off | trims long silences in the output |
 
-Python API: `BatchGenerator(GenerationConfig(...)).run(load_manifest(path), out_dir)` returns the result records.
+Python API: `run_to_dir(F5Engine.from_pretrained(EngineConfig(...)), load_manifest(path), out_dir, audio_dir=".")` returns the result records (`f5_drift.engine`, `f5_drift.synth`).
+
+## Datasets from a reference set and a text file
+
+```bash
+export HF_HOME=/data2/cache/huggingface
+uv run f5-drift prep-ljspeech -o /data2/f5drift/texts/lj_texts.jsonl
+uv run f5-drift prep-vctk -o /data2/f5drift/refs/vctk
+uv run f5-drift synth --refs /data2/f5drift/refs/vctk/refs.jsonl --texts /data2/f5drift/texts/lj_texts.jsonl \
+    -o /data2/f5drift/outputs/<run> [--per-text N] [--pair-seed S] [--limit 200]
+```
+
+The output folder gets `pairs.jsonl` (the plan, which is also a manifest), `wavs/`, `results.jsonl` and `data.json`, with one entry per existing wav: `audio_path, text, ref_audio_path, ref_text, speaker_id, duration, …`. Your own references go in a JSONL with `{id, audio, text, speaker}`. Your own texts go in a `.txt` (one per line) or a JSONL with `{id, text}`.
+
+In-memory or training use: `F5Engine.generate(iterable)` yields `SynthResult`s and never writes files. See README "Using the engine inside training".
 
 ## Rules (don't regress these)
 
@@ -61,7 +75,7 @@ Python API: `BatchGenerator(GenerationConfig(...)).run(load_manifest(path), out_
 
 ## Debugging
 
-- Run `uv run pytest` for the CPU unit tests of manifest and packing logic.
+- Run `uv run pytest` for the CPU unit tests (planning, manifests, pairing, sinks, and the engine with a fake model).
 - If a run is out of memory: batches split in half automatically. If that persists, lower `--max-frames` or `--max-batch-size`.
 - An item with `"status": "error"` in results.jsonl: rerun the same command. Only the missing items are regenerated.
 - Design notes and benchmarks are in `docs/WORKLOG.md`.
