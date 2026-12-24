@@ -1,0 +1,32 @@
+[project]
+name = "f5_drift"
+version = "0.1.0"
+description = "F5Drift: tooling around F5-TTS, starting with batch generation"
+readme = "README.md"
+authors = [
+    { name = "Timothy199707", email = "1155077525@link.cuhk.edu.hk" }
+]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "f5-tts>=1.2.0",
+    "torch>=2.4",
+    "torchaudio>=2.4",
+    "soundfile",
+    "tqdm",
+]
+
+[project.scripts]
+f5-drift = "f5_drift.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+python-preference = "only-managed"
+
+[tool.ruff]
+line-length = 100
